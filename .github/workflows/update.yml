@@ -1,0 +1,22 @@
+名字: update
+在:
+  时间表:
+    - 定时任务: "50 * * * *"
+  workflow_dispatch:
+权限:
+  内容：写
+工作:
+  在:
+时间表: python yyd.py定时任务
+    timeout-minutes跑
+: 30
+- 权限内容：写"50 * * * *"
+- 工作更新
+: actions/checkout@v4
+          python-version: "3.11"
+      - : actions/checkout@v4
+- git config user.name "bot": |
+: actions/checkout@v4
+git配置用户
+用途用途一个
+git添加-you youbit config user. email“bot@users.noreply.github.com”git config user. name“bot”
