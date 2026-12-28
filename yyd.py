@@ -52,21 +52,29 @@ def huya_resolve(rid: str) -> str:
     infos = ((obj.get("data") or [{}])[0].get("gameStreamInfoList")) or []
     if not infos:
         raise RuntimeError("房间未开播")
+    # 优先 FLV 直链（与能正常播放的参考源一致，AL 线路优先），HLS 兜底
     candidates = []
     for info in infos:
-        if info.get("sHlsUrl") and info.get("sStreamName"):
+        if info.get("sFlvUrl") and info.get("sStreamName"):
             candidates.append((info.get("sCdnType") or "",
-                               f"{info['sHlsUrl']}/{info['sStreamName']}.m3u8?{info['sHlsAntiCode']}"))
-    if not candidates:
+                               f"{info['sFlvUrl']}/{info['sStreamName']}.flv?{info['sFlvAntiCode']}"))
+    hls_candidates = []
+    for info in infos:
+        if info.get("sHlsUrl") and info.get("sStreamName"):
+            hls_candidates.append((info.get("sCdnType") or "",
+                                   f"{info['sHlsUrl']}/{info['sStreamName']}.m3u8?{info['sHlsAntiCode']}"))
+    if not candidates and not hls_candidates:
         raise RuntimeError("无可用的直播线路")
-    candidates.sort(key=lambda c: 0 if c[0] == "HS" else 1)
-    for _, url in candidates:
+    order = {"AL": 0, "TX": 1, "HS": 2}
+    candidates.sort(key=lambda c: order.get(c[0], 9))
+    hls_candidates.sort(key=lambda c: order.get(c[0], 9))
+    for _, url in candidates + hls_candidates:
         try:
             http(url, headers={"User-Agent": UA}, timeout=4)
             return url
         except Exception:
             continue
-    return candidates[0][1]
+    return (candidates + hls_candidates)[0][1]
 
 
 # ---------------- 斗鱼 ----------------
