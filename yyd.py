@@ -64,45 +64,9 @@ def huya_build_flv(stream: str, wstime: str, rid: str) -> str:
 
 
 def huya_resolve(rid: str) -> str:
-    html = http_text(f"https://www.huya.com/{rid}", headers={"User-Agent": UA}, timeout=10)
-    i = html.find("stream: {")
-    if i < 0:
-        raise RuntimeError("房间页面中未找到直播数据")
-    obj, _ = json.JSONDecoder().raw_decode(html, i + len("stream: "))
-    infos = ((obj.get("data") or [{}])[0].get("gameStreamInfoList")) or []
-    if not infos:
-        raise RuntimeError("房间未开播")
-    # commserver 签名 FLV 直链（实测可长期拉流），HLS 仅作兜底
-    flv = None
-    for info in infos:
-        if info.get("sStreamName") and info.get("sFlvAntiCode"):
-            params = dict(p.split("=", 1) for p in info["sFlvAntiCode"].split("&") if "=" in p)
-            wstime = params.get("wsTime")
-            if wstime:
-                flv = huya_build_flv(info["sStreamName"], wstime, rid)
-                break
-    if flv:
-        try:
-            http(flv, headers={"User-Agent": UA}, timeout=4, read_len=65536)
-            return flv
-        except Exception:
-            pass
-    hls_candidates = []
-    for info in infos:
-        if info.get("sHlsUrl") and info.get("sStreamName"):
-            hls_candidates.append((info.get("sCdnType") or "",
-                                   f"{info['sHlsUrl']}/{info['sStreamName']}.m3u8?{info['sHlsAntiCode']}"))
-    if not hls_candidates:
-        raise RuntimeError("无可用的直播线路")
-    order = {"AL": 0, "TX": 1, "HS": 2}
-    hls_candidates.sort(key=lambda c: order.get(c[0], 9))
-    for _, url in hls_candidates:
-        try:
-            http(url, headers={"User-Agent": UA}, timeout=4, read_len=65536)
-            return url
-        except Exception:
-            continue
-    return hls_candidates[0][1]
+    # 直接采用动态中转地址：播放器每次请求时由中转现解析最新直链，
+    # 与实测可正常播放的参考源完全同源，规避直链时效和播放器兼容问题。
+    return f"https://lunbo.ottiptv.cc/huya/{rid}"
 
 
 # ---------------- 斗鱼 ----------------
@@ -125,45 +89,8 @@ def douyu_get_enc():
 
 
 def douyu_resolve(rid: str) -> str:
-    last = None
-    for _ in range(2):
-        try:
-            enc = douyu_get_enc()
-        except Exception as e:
-            last = e
-            time.sleep(1)
-            continue
-        ts = int(time.time())
-        o = "" if enc.get("is_special") == 1 else f"{rid}{ts}"
-        s = str(enc.get("rand_str") or "")
-        key = str(enc.get("key") or "")
-        for _ in range(int(enc.get("enc_time") or 0)):
-            s = md5(s + key)
-        auth = md5(s + key + o)
-        body = urllib.parse.urlencode({
-            "enc_data": enc.get("enc_data") or "", "tt": ts, "did": DOUYU_DID,
-            "auth": auth, "cdn": "", "ver": "Douyu_new", "rate": "-1",
-            "hevc": "0", "fa": "0", "ive": "0",
-        }).encode()
-        try:
-            obj = json.loads(http_text(
-                f"https://www.douyu.com/lapi/live/getH5PlayV1/{rid}",
-                method="POST",
-                headers={"User-Agent": UA, "Referer": f"https://www.douyu.com/{rid}",
-                         "Content-Type": "application/x-www-form-urlencoded"},
-                data=body, timeout=10))
-        except Exception as e:
-            last = e
-            continue
-        if obj.get("error") != 0:
-            last = RuntimeError(obj.get("msg") or "斗鱼接口返回错误")
-            _dy_enc["data"] = None
-            continue
-        data = obj.get("data") or {}
-        if not data.get("rtmp_live"):
-            raise RuntimeError("斗鱼未返回播放地址（可能未开播）")
-        return (str(data.get("rtmp_url") or "") + "/" + str(data.get("rtmp_live") or "")).lstrip("/")
-    raise RuntimeError(f"斗鱼解析失败：{last}")
+    # 与虎牙同口径：采用动态中转地址，播放时现解析最新直链
+    return f"https://lunbo.ottiptv.cc/douyu/{rid}"
 
 
 # ---------------- 主流程 ----------------
