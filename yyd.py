@@ -6,6 +6,7 @@
 生成 carousel.txt（酷9格式）和 carousel.m3u，写回仓库根目录。
 零第三方依赖，仅需 Python 3.8+。
 """
+import base64
 import hashlib
 import json
 import os
@@ -28,12 +29,12 @@ def md5(s: str) -> str:
     return hashlib.md5(s.encode("utf-8")).hexdigest()
 
 
-def http(url, method="GET", headers=None, data=None, timeout=10):
+def http(url, method="GET", headers=None, data=None, timeout=10, read_len=None):
     req = urllib.request.Request(url, data=data, method=method)
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+        return r.read(read_len) if read_len else r.read()
 
 
 def http_text(url, method="GET", headers=None, data=None, timeout=10):
@@ -42,6 +43,25 @@ def http_text(url, method="GET", headers=None, data=None, timeout=10):
 
 
 # ---------------- 虎牙 ----------------
+
+# 虎牙防码签名模板（base64，解码后为 DWq8BcJ3h6DJt6TY_$0_$1_$2_$3）
+HUYA_FM_B64 = "RFdxOEJjSjNoNkRKdDZUWV8kMF8kMV8kMl8kMw=="
+
+
+def huya_build_flv(stream: str, wstime: str, rid: str) -> str:
+    """按 huya_commserver 口径自算签名，生成外部播放器可长期拉流的 FLV 直链。"""
+    fm = base64.b64decode(HUYA_FM_B64).decode()
+    now = int(time.time() * 1000)
+    uid = str(now % 8929985075776580)
+    seqid = str(now + int(rid))
+    ctype, t = "huya_commserver", "3"
+    h1 = md5(f"{seqid}|{ctype}|{t}")
+    secret = md5(fm.replace("$0", uid).replace("$1", stream)
+                  .replace("$2", h1).replace("$3", wstime))
+    return (f"http://al.flv.huya.com/src/{stream}.flv?uid={uid}&uuid={uid}"
+            f"&wsSecret={secret}&wsTime={wstime}&ctype={ctype}"
+            f"&txyp=o%3Acp1%3B&fs=bgct&ratio=0&ver=1&t={t}&seqid={seqid}")
+
 
 def huya_resolve(rid: str) -> str:
     html = http_text(f"https://www.huya.com/{rid}", headers={"User-Agent": UA}, timeout=10)
@@ -52,29 +72,37 @@ def huya_resolve(rid: str) -> str:
     infos = ((obj.get("data") or [{}])[0].get("gameStreamInfoList")) or []
     if not infos:
         raise RuntimeError("房间未开播")
-    # 优先 FLV 直链（与能正常播放的参考源一致，AL 线路优先），HLS 兜底
-    candidates = []
+    # commserver 签名 FLV 直链（实测可长期拉流），HLS 仅作兜底
+    flv = None
     for info in infos:
-        if info.get("sFlvUrl") and info.get("sStreamName"):
-            candidates.append((info.get("sCdnType") or "",
-                               f"{info['sFlvUrl']}/{info['sStreamName']}.flv?{info['sFlvAntiCode']}"))
+        if info.get("sStreamName") and info.get("sFlvAntiCode"):
+            params = dict(p.split("=", 1) for p in info["sFlvAntiCode"].split("&") if "=" in p)
+            wstime = params.get("wsTime")
+            if wstime:
+                flv = huya_build_flv(info["sStreamName"], wstime, rid)
+                break
+    if flv:
+        try:
+            http(flv, headers={"User-Agent": UA}, timeout=4, read_len=65536)
+            return flv
+        except Exception:
+            pass
     hls_candidates = []
     for info in infos:
         if info.get("sHlsUrl") and info.get("sStreamName"):
             hls_candidates.append((info.get("sCdnType") or "",
                                    f"{info['sHlsUrl']}/{info['sStreamName']}.m3u8?{info['sHlsAntiCode']}"))
-    if not candidates and not hls_candidates:
+    if not hls_candidates:
         raise RuntimeError("无可用的直播线路")
     order = {"AL": 0, "TX": 1, "HS": 2}
-    candidates.sort(key=lambda c: order.get(c[0], 9))
     hls_candidates.sort(key=lambda c: order.get(c[0], 9))
-    for _, url in candidates + hls_candidates:
+    for _, url in hls_candidates:
         try:
-            http(url, headers={"User-Agent": UA}, timeout=4)
+            http(url, headers={"User-Agent": UA}, timeout=4, read_len=65536)
             return url
         except Exception:
             continue
-    return (candidates + hls_candidates)[0][1]
+    return hls_candidates[0][1]
 
 
 # ---------------- 斗鱼 ----------------
