@@ -65,7 +65,8 @@ def huya_build_flv(stream: str, wstime: str, rid: str) -> str:
 
 
 def huya_resolve(rid: str) -> str:
-    """自抓虎牙官方房间页，取流名与官方 wsTime 后自算 commserver 签名直链。"""
+    """自抓虎牙官方房间页，直接取官方下发的 FLV 直链（huya_live 形态，
+    与参考源同款、实测播放器兼容性最好），每小时刷新补偿时效。"""
     body = http_text(
         f"https://www.huya.com/{rid}",
         headers={"User-Agent": UA, "Referer": "https://www.huya.com/"})
@@ -76,16 +77,14 @@ def huya_resolve(rid: str) -> str:
     infos = (obj.get("data") or [{}])[0].get("gameStreamInfoList") or []
     if not infos:
         raise RuntimeError("虎牙房间未开播")
-    info = infos[0]
-    stream = info.get("sStreamName") or ""
-    if not stream:
-        raise RuntimeError("虎牙未取到流名")
-    anti = info.get("sFlvAntiCode") or ""
-    q = urllib.parse.parse_qs(anti)
-    wstime = q.get("wsTime", [""])[0]
-    if not wstime:
-        raise RuntimeError("虎牙未取到签名时间")
-    return huya_build_flv(stream, wstime, rid)
+    # 优先 AL 线路，其次 TX/HS
+    infos.sort(key=lambda x: 0 if x.get("sCdnType") == "AL" else 1)
+    for info in infos:
+        base, suffix = info.get("sFlvUrl") or "", info.get("sFlvUrlSuffix") or ""
+        name, anti = info.get("sStreamName") or "", info.get("sFlvAntiCode") or ""
+        if base and name and anti:
+            return f"{base}/{name}.{suffix}?{anti}"
+    raise RuntimeError("虎牙未取到可用线路")
 
 
 # ---------------- 斗鱼 ----------------
