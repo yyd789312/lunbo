@@ -64,9 +64,10 @@ def huya_build_flv(stream: str, wstime: str, rid: str) -> str:
             f"&fs=bgct&ratio=0&ver=1&t={t}&seqid={seqid}")
 
 
-def huya_resolve(rid: str) -> str:
+def huya_resolve(rid: str):
     """自抓虎牙官方房间页，直接取官方下发的 FLV 直链（huya_live 形态，
-    与参考源同款、实测播放器兼容性最好），每小时刷新补偿时效。"""
+    与参考源同款、实测播放器兼容性最好），每小时刷新补偿时效。
+    同时提取房间头像与分类（肥猫源同款包装）。"""
     body = http_text(
         f"https://www.huya.com/{rid}",
         headers={"User-Agent": UA, "Referer": "https://www.huya.com/"})
@@ -74,17 +75,27 @@ def huya_resolve(rid: str) -> str:
     if i < 0:
         raise RuntimeError("虎牙房间页未找到直播数据")
     obj, _ = json.JSONDecoder().raw_decode(body[i + 8:])
-    infos = (obj.get("data") or [{}])[0].get("gameStreamInfoList") or []
+    data0 = (obj.get("data") or [{}])[0]
+    infos = data0.get("gameStreamInfoList") or []
     if not infos:
         raise RuntimeError("虎牙房间未开播")
     # 优先 AL 线路，其次 TX/HS
     infos.sort(key=lambda x: 0 if x.get("sCdnType") == "AL" else 1)
+    url = ""
     for info in infos:
         base, suffix = info.get("sFlvUrl") or "", info.get("sFlvUrlSuffix") or ""
         name, anti = info.get("sStreamName") or "", info.get("sFlvAntiCode") or ""
         if base and name and anti:
-            return f"{base}/{name}.{suffix}?{anti}"
-    raise RuntimeError("虎牙未取到可用线路")
+            url = f"{base}/{name}.{suffix}?{anti}"
+            break
+    if not url:
+        raise RuntimeError("虎牙未取到可用线路")
+    live = data0.get("gameLiveInfo") or {}
+    meta = {
+        "logo": live.get("avatar180") or "",
+        "group": live.get("gameFullName") or "",
+    }
+    return url, meta
 
 
 # ---------------- 斗鱼 ----------------
@@ -106,8 +117,24 @@ def douyu_get_enc():
     return obj["data"]
 
 
-def douyu_resolve(rid: str) -> str:
-    """自抓斗鱼官方接口（getEncryption + getH5PlayV1），失败刷新密钥重试一次。"""
+def douyu_room_meta(rid: str) -> dict:
+    """斗鱼官方房间信息接口，取头像与分类（尽力而为，失败不阻塞）。"""
+    try:
+        obj = json.loads(http_text(
+            f"https://open.douyucdn.cn/api/RoomApi/room/{rid}",
+            headers={"User-Agent": UA}, timeout=8))
+        if obj.get("error") == 0 and obj.get("data"):
+            d = obj["data"]
+            return {"logo": d.get("avatar") or d.get("room_pic") or "",
+                    "group": d.get("cate_name") or ""}
+    except Exception:
+        pass
+    return {}
+
+
+def douyu_resolve(rid: str):
+    """自抓斗鱼官方接口（getEncryption + getH5PlayV1），失败刷新密钥重试一次。
+    同时取房间头像与分类（肥猫源同款包装）。"""
     last_err = None
     for _attempt in range(2):
         try:
@@ -137,7 +164,8 @@ def douyu_resolve(rid: str) -> str:
             data = obj.get("data") or {}
             if not data.get("rtmp_live"):
                 raise RuntimeError("斗鱼未返回播放地址（可能未开播）")
-            return (str(data.get("rtmp_url", "")) + "/" + str(data.get("rtmp_live", ""))).lstrip("/")
+            url = (str(data.get("rtmp_url", "")) + "/" + str(data.get("rtmp_live", ""))).lstrip("/")
+            return url, douyu_room_meta(rid)
         except RuntimeError:
             raise
         except Exception as e:
@@ -210,8 +238,11 @@ def main():
     for gname, g in ROOMS.items():
         lines_txt.append(f"{gname},#genre#")
         for name, rid in g["rooms"]:
-            url = results.get((g["platform"], str(rid)))
-            if not url:
+            res = results.get((g["platform"], str(rid)))
+            meta = {}
+            if res:
+                url, meta = res
+            else:
                 url = old.get(name)
                 if url:
                     fallback += 1
@@ -220,7 +251,11 @@ def main():
                 continue
             ok += 1
             lines_txt.append(f"{name},{url}")
-            lines_m3u.append(f'#EXTINF:-1 group-title="{gname}",{name}')
+            # 肥猫源同款包装：主播头像当台标，按房间真实分类分组
+            group = (meta.get("group") or gname).replace('"', "'")
+            logo = (meta.get("logo") or "").replace('"', "'")
+            extra = f' tvg-logo="{logo}"' if logo else ""
+            lines_m3u.append(f'#EXTINF:-1{extra} group-title="{group}",{name}')
             lines_m3u.append(url)
 
     with open(os.path.join(HERE, "carousel.txt"), "w", encoding="utf-8") as f:
